@@ -1,7 +1,8 @@
 // Launch Radar's dashboard. It reads window.RADAR (written beside dashboard/ by main.ts from the
 // same scoring pass as board.json, so the page and the board can never disagree) and renders:
-// the summary strip, the method, the filterable board, a detail drawer per protocol with the
-// model's own arithmetic and the farm plan, and the already-launched comparables set apart.
+// the summary strip, the method, the leading contacts (the board's three largest implied
+// launches), the filterable board, a detail drawer per protocol with the model's own
+// arithmetic and the farm plan, and the already-launched comparables set apart.
 // No network and no fetch: every byte it shows arrived inside data.js.
 'use strict';
 
@@ -33,6 +34,19 @@ function meter(score) {
   const cls = score >= 65 ? '' : score >= 45 ? ' warn' : ' low';
   return `<span class="meter${cls}"><i style="width:${score}%"></i></span>${score}`;
 }
+function scoreChip(score) {
+  const cls = score >= 70 ? ' hi' : score < 45 ? ' lo' : '';
+  return `<span class="score-chip${cls}">${score}</span>`;
+}
+
+/* The board's value spread, once: the implied column's size bars are log-scaled against it,
+   so a $1B launch and a $6M launch read differently at a glance without lying about either. */
+const LOG_MIN = Math.log(Math.min(...D.rows.map((r) => r.implied_value_usd)));
+const LOG_MAX = Math.log(Math.max(...D.rows.map((r) => r.implied_value_usd)));
+function valueBar(n) {
+  const frac = LOG_MAX > LOG_MIN ? (Math.log(n) - LOG_MIN) / (LOG_MAX - LOG_MIN) : 0;
+  return `<span class="vbar"><i style="width:${Math.max(3, Math.round(frac * 100))}%"></i></span>`;
+}
 
 /* ---------------------------------------------------------------- header + method */
 function renderStats() {
@@ -50,8 +64,12 @@ function renderMethod() {
   const cats = D.categories.slice(0, 12).map((c) =>
     `<tr><td>${esc(c.category)}</td><td>${c.comps}</td><td>${c.median_ratio.toFixed(2)}x</td><td>${c.multiple_used.toFixed(2)}x</td></tr>`).join('');
   $('method').innerHTML = `
-    <details>
-      <summary>How this board is built <span class="pill">model ${esc(D.model_version)}</span></summary>
+    <div class="panel">
+      <div class="method-head">
+        <h2>How this board is built</h2>
+        <span class="pill">model ${esc(D.model_version)}</span>
+        <span class="hint">Every number below can be traced back to this arithmetic — open any row to see it worked for that protocol.</span>
+      </div>
       <div class="method-body">
         <div>${D.method.map((m) => `<p>${esc(m)}</p>`).join('')}</div>
         <div>
@@ -61,7 +79,37 @@ function renderMethod() {
           <tbody>${cats}</tbody></table>
         </div>
       </div>
-    </details>`;
+    </div>`;
+}
+
+/* ---------------------------------------------------------------- leading contacts */
+function leaderHtml(r, first) {
+  const badge = r.watchlist ? '<span class="pill">watchlist</span>' : '<span class="pill early">early</span>';
+  const trend = r.change_7d === null ? '' : r.change_7d >= 0 ? ' pos' : ' neg';
+  return `<article class="leader${first ? ' first' : ''}" tabindex="0" data-slug="${esc(r.slug)}" aria-label="Rank ${r.rank}: ${esc(r.name)}">
+    <div class="l-rank">CONTACT ${String(r.rank).padStart(2, '0')} · RANK #${r.rank} OF ${D.board_size}</div>
+    <p class="l-name">${esc(r.name)}${badge}</p>
+    <div class="l-cat">${esc(r.category ?? 'Uncategorised')} · ${esc(r.chains.slice(0, 3).join(', '))}${r.chains.length > 3 ? ` +${r.chains.length - 3}` : ''}</div>
+    <div class="l-value">${money(r.implied_value_usd)}</div>
+    <div class="l-value-label">implied launch value</div>
+    <div class="l-meta">
+      <span>TVL <b>${money(r.tvl_usd)}</b></span>
+      <span>7d <b class="${trend.trim()}">${pct(r.change_7d)}</b></span>
+      <span>score ${scoreChip(r.valuation.radar_score)}</span>
+      <span>confidence ${meter(r.valuation.confidence)}</span>
+    </div>
+  </article>`;
+}
+
+function isDefaultView() {
+  return state.q.trim() === '' && state.category === '' && state.chain === '' && !state.watch && state.sort === 'rank';
+}
+
+function renderLeaders() {
+  const el = $('leaders');
+  if (!isDefaultView()) { el.hidden = true; el.innerHTML = ''; return; }
+  el.hidden = false;
+  el.innerHTML = D.rows.slice(0, 3).map((r, i) => leaderHtml(r, i === 0)).join('');
 }
 
 /* ---------------------------------------------------------------- board */
@@ -94,7 +142,7 @@ function visibleRows() {
 function rowHtml(r) {
   const badge = r.watchlist ? '<span class="pill">watchlist</span>' : '<span class="pill early">early</span>';
   const trend = r.change_7d === null ? '' : r.change_7d >= 0 ? ' pos' : ' neg';
-  return `<tr tabindex="0" data-slug="${esc(r.slug)}">
+  return `<tr tabindex="0" data-slug="${esc(r.slug)}"${r.rank <= 3 ? ' class="top"' : ''}>
     <td class="num rank">${r.rank}</td>
     <td><span class="name">${esc(r.name)}${badge}</span><span class="slug">${esc(r.slug)}</span></td>
     <td>${esc(r.category ?? '—')}</td>
@@ -102,8 +150,8 @@ function rowHtml(r) {
     <td class="num">${money(r.tvl_usd)}</td>
     <td class="num${trend}">${pct(r.change_7d)}</td>
     <td class="num">${ageText(r.age_days)}</td>
-    <td class="num implied">${money(r.implied_value_usd)}</td>
-    <td class="num">${r.valuation.radar_score}</td>
+    <td class="num implied">${money(r.implied_value_usd)}${valueBar(r.implied_value_usd)}</td>
+    <td class="num">${scoreChip(r.valuation.radar_score)}</td>
     <td class="num">${meter(r.valuation.confidence)}</td>
   </tr>`;
 }
@@ -114,6 +162,7 @@ function renderBoard() {
     ? rows.map(rowHtml).join('')
     : '<tr class="empty-row"><td colspan="10">No protocol matches those filters. Loosen one and the radar sweeps again.</td></tr>';
   $('count').textContent = `showing ${rows.length} of ${D.board_size} ranked protocols`;
+  renderLeaders();
 }
 
 /* ---------------------------------------------------------------- live comparables */
@@ -154,6 +203,16 @@ function whyText(r) {
   return bits.join(' ');
 }
 
+/* A farm step arrives as one string whose tail carries its cost and time ("… Cost: … Time: …").
+   Split that tail onto its own quiet line so the plan scans as actions first, logistics second. */
+function stepHtml(s) {
+  const at = s.indexOf(' Cost: ');
+  if (at < 0) return `<li><p class="step-main">${esc(s)}</p></li>`;
+  const main = s.slice(0, at);
+  const meta = esc(s.slice(at + 1)).replace(/^(Cost:)/, '<b>$1</b>').replace(/ (Time:)/, ' · <b>$1</b>');
+  return `<li><p class="step-main">${esc(main)}</p><p class="step-meta">${meta}</p></li>`;
+}
+
 function openDetail(slug) {
   const r = D.rows.find((x) => x.slug === slug);
   if (!r) return;
@@ -163,13 +222,15 @@ function openDetail(slug) {
     <button class="close" id="d-close" aria-label="Close detail">×</button>
     <h2>${esc(r.name)}</h2>
     <p class="d-sub">${badge}<span class="pill cat">${esc(r.category ?? 'Uncategorised')}</span> rank #${r.rank} of ${D.board_size}</p>
+    <div class="d-hero">
+      <span class="h-label">Implied launch value</span>
+      <b>${money(r.implied_value_usd)}</b>
+      <span class="h-sub">radar score ${v.radar_score}/100 · confidence ${v.confidence}/100</span>
+    </div>
     <div class="kpis">
-      <div class="kpi"><b>${money(r.implied_value_usd)}</b><span>implied value</span></div>
       <div class="kpi"><b>${money(r.tvl_usd)}</b><span>TVL</span></div>
       <div class="kpi"><b>${pct(r.change_7d)}</b><span>TVL, 7 days</span></div>
       <div class="kpi"><b>${ageText(r.age_days)}</b><span>track record</span></div>
-      <div class="kpi"><b>${v.radar_score} / 100</b><span>radar score</span></div>
-      <div class="kpi"><b>${v.confidence} / 100</b><span>confidence</span></div>
     </div>
     <h3>Why it ranks here</h3>
     <p class="why">${whyText(r)}</p>
@@ -178,7 +239,7 @@ function openDetail(slug) {
     ${factor('Track record', v.track_multiplier.toFixed(2) + 'x', 'time running with no token recorded, up to four years', (v.track_multiplier - 0.78) / 0.42, '')}
     ${factor('Reach', v.reach_multiplier.toFixed(2) + 'x', `${r.chains.length} chain(s): ${esc(r.chains.join(', ') || 'none reported')}`, (v.reach_multiplier - 1) / 0.35, '')}
     <h3>Farm plan</h3>
-    <ol class="plan">${r.farm_steps.map((s) => `<li>${esc(s)}</li>`).join('')}</ol>`;
+    <ol class="plan">${r.farm_steps.map(stepHtml).join('')}</ol>`;
   $('drawer').hidden = false;
   $('scrim').hidden = false;
   $('d-close').addEventListener('click', closeDetail);
@@ -227,6 +288,15 @@ function init() {
     if (e.key !== 'Enter') return;
     const tr = e.target.closest('tr[data-slug]');
     if (tr) openDetail(tr.dataset.slug);
+  });
+  $('leaders').addEventListener('click', (e) => {
+    const card = e.target.closest('[data-slug]');
+    if (card) openDetail(card.dataset.slug);
+  });
+  $('leaders').addEventListener('keydown', (e) => {
+    if (e.key !== 'Enter') return;
+    const card = e.target.closest('[data-slug]');
+    if (card) openDetail(card.dataset.slug);
   });
   $('scrim').addEventListener('click', closeDetail);
   document.addEventListener('keydown', (e) => { if (e.key === 'Escape') closeDetail(); });
