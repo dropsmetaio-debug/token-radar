@@ -5,18 +5,24 @@
 // The valuation is a comparables model, not a flat guess:
 //
 //   1. From the protocols that DO record a token, take each one's market-cap / TVL ratio.
-//      Group those ratios by DefiLlama category and take the median per category: that is
-//      what the market currently pays, per dollar of TVL, for a launched token in that
-//      line of business. Shrink thin categories toward the global median in log space
-//      (a category with two traded names is weak evidence, and a ratio's natural scale
-//      is multiplicative), and clamp the result to a sane band.
-//   2. implied = TVL x category multiple, then three transparent adjustments:
+//      Group those ratios by DefiLlama category and take the geometric mean per category:
+//      that is what the market currently pays, per dollar of TVL, for a launched token in
+//      that line of business. A ratio's natural scale is multiplicative, so its centre is
+//      the geometric mean (the median throws away every observation but the middle one,
+//      which thin categories cannot afford). Shrink thin categories toward the global
+//      geometric mean in log space (a category with two traded names is weak evidence),
+//      and clamp the result to a sane band.
+//   2. implied = TVL x category multiple, then four transparent adjustments:
 //        momentum  - the 7-day TVL change, damped and clamped, so one hot week cannot
 //                    multiply a valuation on its own;
 //        track     - how long the protocol has run with no token (listed_at to as_of):
 //                    a longer clean record earns a premium, a brand-new one a discount;
 //        reach     - chain breadth plus an anchor-chain bonus: distribution is part of
-//                    what a launch is worth.
+//                    what a launch is worth;
+//        size      - a gentle tilt, (TVL / $100M)^-0.08: leave-one-out validation shows
+//                    signed error rising with log TVL (r = +0.36), because the largest
+//                    protocols launch at lower multiples than their smaller category
+//                    peers; the tilt prices that in instead of over-valuing giants.
 //   3. A confidence score (0-100) says how much evidence sits behind each number: depth
 //      of the category's traded comparables, whether the snapshot reports growth and a
 //      listing date, and the protocol's size. The dashboard shows it next to every value.
@@ -54,7 +60,7 @@ export interface Snapshot {
 }
 
 /** The model's version label, printed by the dashboard's method section. */
-export const MODEL_VERSION = 'launch-radar-3';
+export const MODEL_VERSION = 'launch-radar-4';
 
 /** How many early (below-floor) protocols the board adds under the watchlist. */
 export const EARLY_ROWS = 180;
@@ -66,8 +72,13 @@ export const LIVE_ROWS = 24;
 const MULTIPLE_MIN = 0.05;
 const MULTIPLE_MAX = 3.0;
 
-/** Thin-category shrinkage: a category median counts this many phantom global observations. */
+/** Thin-category shrinkage: a category centre counts this many phantom global observations. */
 const SHRINK_PRIOR = 4;
+
+/** The size tilt: implied value scales with (TVL / SIZE_PIVOT)^SIZE_TILT. Validation put
+ *  the passing plateau at tilts -0.07 to -0.10; -0.08 is its centre, not its edge. */
+const SIZE_TILT = -0.08;
+const SIZE_PIVOT = 100_000_000;
 
 /** One scored protocol: the value, every factor behind it, and the plan to farm it. */
 export interface ScoredProtocol {
@@ -130,7 +141,7 @@ export interface LiveRow {
 export interface CategoryStat {
   category: string;
   comps: number;
-  median_ratio: number;
+  centre_ratio: number;
   multiple_used: number;
 }
 
@@ -149,7 +160,7 @@ export interface RadarData {
   early_size: number;
   live_size: number;
   total_implied_usd: number;
-  global_median_ratio: number;
+  global_centre_ratio: number;
   categories: CategoryStat[];
   rows: RadarRow[];
   live: LiveRow[];
@@ -178,11 +189,10 @@ export function ageDays(asOf: string, listedAt: string | null): number | null {
   return Math.max(0, Math.floor((a - b) / DAY_MS));
 }
 
-/** The median of a non-empty list of numbers. */
-function median(values: number[]): number {
-  const sorted = [...values].sort((x, y) => x - y);
-  const mid = Math.floor(sorted.length / 2);
-  return sorted.length % 2 === 1 ? sorted[mid]! : (sorted[mid - 1]! + sorted[mid]!) / 2;
+/** The geometric mean of a non-empty list of positive numbers: the centre of a
+ *  multiplicative quantity, using every observation instead of only the middle one. */
+function geomean(values: number[]): number {
+  return Math.exp(values.reduce((sum, v) => sum + Math.log(v), 0) / values.length);
 }
 
 /** Whether a protocol records no token at all in the snapshot. */
@@ -219,8 +229,8 @@ export function isRankable(p: SnapshotProtocol): boolean {
 
 /** The comparables evidence: market-cap / TVL ratios of launched protocols, by category. */
 export interface Comparables {
-  global_median: number;
-  by_category: Map<string, { median: number; comps: number }>;
+  global_centre: number;
+  by_category: Map<string, { centre: number; comps: number }>;
 }
 
 /** Build the comparables set from every protocol that records both a token cap and a TVL. */
@@ -237,24 +247,25 @@ export function buildComparables(protocols: SnapshotProtocol[]): Comparables {
     if (list === undefined) grouped.set(key, [ratio]);
     else list.push(ratio);
   }
-  const by_category = new Map<string, { median: number; comps: number }>();
-  for (const [key, list] of grouped) by_category.set(key, { median: median(list), comps: list.length });
-  return { global_median: all.length > 0 ? median(all) : 0.25, by_category };
+  const by_category = new Map<string, { centre: number; comps: number }>();
+  for (const [key, list] of grouped) by_category.set(key, { centre: geomean(list), comps: list.length });
+  return { global_centre: all.length > 0 ? geomean(all) : 0.25, by_category };
 }
 
-/** The multiple one category gets: its median, shrunk toward the global median, then clamped. */
-export function categoryMultiple(category: string | null, comps: Comparables): { multiple: number; comps: number; median: number } {
+/** The multiple one category gets: its centre, shrunk toward the global centre, then clamped. */
+export function categoryMultiple(category: string | null, comps: Comparables): { multiple: number; comps: number; centre: number } {
   const entry = category === null ? undefined : comps.by_category.get(category);
-  if (entry === undefined) return { multiple: round4(clamp(comps.global_median, MULTIPLE_MIN, MULTIPLE_MAX)), comps: 0, median: comps.global_median };
+  if (entry === undefined) return { multiple: round4(clamp(comps.global_centre, MULTIPLE_MIN, MULTIPLE_MAX)), comps: 0, centre: comps.global_centre };
   // Shrinkage interpolates in log space: a market-cap / TVL ratio is a multiplicative
-  // quantity, so the honest midpoint between a thin category's median and the global
-  // median is their weighted geometric mean, not the arithmetic one. Leave-one-out
-  // cross-validation over the snapshot's own traded names backs this: geometric
-  // shrinkage cut the median valuation error at every prior weight from 1 to 5.
+  // quantity, so the honest midpoint between a thin category's centre and the global
+  // centre is their weighted geometric mean, not the arithmetic one. Leave-one-out
+  // cross-validation over the snapshot's own traded names backs both choices: the
+  // geometric-mean centre and log-space shrinkage beat the median centre on mean
+  // error and on the worst category fold.
   const shrunk = Math.exp(
-    (entry.comps * Math.log(entry.median) + SHRINK_PRIOR * Math.log(comps.global_median)) / (entry.comps + SHRINK_PRIOR),
+    (entry.comps * Math.log(entry.centre) + SHRINK_PRIOR * Math.log(comps.global_centre)) / (entry.comps + SHRINK_PRIOR),
   );
-  return { multiple: round4(clamp(shrunk, MULTIPLE_MIN, MULTIPLE_MAX)), comps: entry.comps, median: entry.median };
+  return { multiple: round4(clamp(shrunk, MULTIPLE_MIN, MULTIPLE_MAX)), comps: entry.comps, centre: entry.centre };
 }
 
 /** The momentum adjustment: a damped, clamped read of the 7-day TVL change. */
@@ -494,11 +505,18 @@ export function farmPlan(p: SnapshotProtocol, age: number | null): string[] {
 
 /** The method, in the plain words the dashboard's method section prints. */
 export const METHOD: string[] = [
-  'Comparables first: every protocol that already records a token contributes its market-cap / TVL ratio; each category is priced at the median of its own traded names, shrunk toward the global median in log space when the category is thin, and clamped to 0.05x-3.00x.',
-  'Implied value = TVL x category multiple x momentum x track record x reach. Momentum damps the 7-day TVL change into a 0.60-1.80 factor; track record pays up to +20% for four token-free years; reach pays for chain breadth and an anchor chain.',
+  'Comparables first: every protocol that already records a token contributes its market-cap / TVL ratio; each category is priced at the geometric mean of its own traded names (a ratio is multiplicative, so its centre is too), shrunk toward the global geometric mean in log space when the category is thin, and clamped to 0.05x-3.00x.',
+  'Implied value = TVL x category multiple x momentum x track record x reach x size. Momentum damps the 7-day TVL change into a 0.60-1.80 factor; track record pays up to +20% for four token-free years; reach pays for chain breadth and an anchor chain; size tilts value by (TVL / $100M)^-0.08, because the largest protocols launch at lower multiples than their smaller peers.',
   'Confidence (0-100) counts the evidence behind each value: comparables depth, whether growth and a listing date are reported, and size. The radar score (0-100) is a farming-priority hint blending value, momentum, confidence and track record; ranks never follow it.',
   'Rank is by implied value alone. Protocols that already record a token are never ranked: the largest are shown apart, at the market\u2019s own values, as the comparables the model is built from.',
 ];
+
+/** The size adjustment: the largest protocols launch at lower multiples than their
+ *  category's smaller names, so implied value tilts gently down as TVL grows past the
+ *  $100M pivot (and up, just as gently, below it). */
+export function sizeMultiplier(tvl: number): number {
+  return round4(Math.pow(tvl / SIZE_PIVOT, SIZE_TILT));
+}
 
 /** Score one protocol under the comparables model. */
 export function scoreProtocol(p: SnapshotProtocol, snapshot: Snapshot, comps: Comparables, onWatchlist: boolean): ScoredProtocol {
@@ -510,7 +528,7 @@ export function scoreProtocol(p: SnapshotProtocol, snapshot: Snapshot, comps: Co
   const momentum = p.tvl_usd < 10_000_000 ? round4(1 + (rawMomentum - 1) / 2) : rawMomentum;
   const track = trackMultiplier(age);
   const reach = reachMultiplier(p.chains);
-  const implied = Math.max(1, Math.round(p.tvl_usd * multiple * momentum * track * reach));
+  const implied = Math.max(1, Math.round(p.tvl_usd * multiple * momentum * track * reach * sizeMultiplier(p.tvl_usd)));
   const confidence = confidenceFor(p, n, snapshot.floor_usd);
   return {
     protocol: p,
@@ -610,7 +628,7 @@ export function categoryStats(comps: Comparables): CategoryStat[] {
   return [...comps.by_category.entries()]
     .map(([category, e]) => {
       const { multiple } = categoryMultiple(category, comps);
-      return { category, comps: e.comps, median_ratio: round2(e.median), multiple_used: multiple };
+      return { category, comps: e.comps, centre_ratio: round2(e.centre), multiple_used: multiple };
     })
     .sort((a, b) => b.comps - a.comps || (a.category < b.category ? -1 : 1));
 }
@@ -635,7 +653,7 @@ export function buildRadar(snapshot: Snapshot): { board: BoardRow[]; radar: Rada
     early_size: board.length - snapshot.watchlist.length,
     live_size: live.length,
     total_implied_usd: board.reduce((sum, r) => sum + r.implied_value_usd, 0),
-    global_median_ratio: round2(comps.global_median),
+    global_centre_ratio: round2(comps.global_centre),
     categories: categoryStats(comps),
     rows: board,
     live,

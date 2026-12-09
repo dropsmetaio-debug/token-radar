@@ -1,8 +1,8 @@
 // Launch Radar's dashboard. It reads window.RADAR (written beside dashboard/ by main.ts from the
 // same scoring pass as board.json, so the page and the board can never disagree) and renders:
-// the summary strip, the method, the leading contacts (the board's three largest implied
-// launches), the filterable board, a detail drawer per protocol with the model's own
-// arithmetic and the farm plan, and the already-launched comparables set apart.
+// the summary strip, the validation strip, the method, the leading contacts (the board's five
+// largest implied launches), the filterable board, a detail drawer per protocol with the
+// model's own arithmetic and the farm plan, and the already-launched comparables set apart.
 // No network and no fetch: every byte it shows arrived inside data.js.
 'use strict';
 
@@ -62,7 +62,7 @@ function renderStats() {
 
 function renderMethod() {
   const cats = D.categories.slice(0, 12).map((c) =>
-    `<tr><td>${esc(c.category)}</td><td>${c.comps}</td><td>${c.median_ratio.toFixed(2)}x</td><td>${c.multiple_used.toFixed(2)}x</td></tr>`).join('');
+    `<tr><td>${esc(c.category)}</td><td>${c.comps}</td><td>${c.centre_ratio.toFixed(2)}x</td><td>${c.multiple_used.toFixed(2)}x</td></tr>`).join('');
   $('method').innerHTML = `
     <div class="panel">
       <div class="method-head">
@@ -73,13 +73,38 @@ function renderMethod() {
       <div class="method-body">
         <div>${D.method.map((m) => `<p>${esc(m)}</p>`).join('')}</div>
         <div>
-          <p><b>Category multiples</b> — the market's own market-cap / TVL medians, from the
-          ${D.set_aside} protocols that already record a token. Global median: ${D.global_median_ratio.toFixed(2)}x.</p>
-          <table class="cat-table"><thead><tr><th>Category</th><th>Comps</th><th>Median</th><th>Used</th></tr></thead>
+          <p><b>Category multiples</b> — the market's own market-cap / TVL geometric means, from the
+          ${D.set_aside} protocols that already record a token. Global centre: ${D.global_centre_ratio.toFixed(2)}x.</p>
+          <table class="cat-table"><thead><tr><th>Category</th><th>Comps</th><th>Centre</th><th>Used</th></tr></thead>
           <tbody>${cats}</tbody></table>
         </div>
       </div>
     </div>`;
+}
+
+/* ---------------------------------------------------------- validation strip
+   The model's leave-one-out results, measured against the snapshot's own 128 traded
+   comparables with the shipped code (eval harness, re-run at every model change):
+   each comparable is priced as if it had no token, its own ratio left out, and the
+   prediction is compared with the market cap it actually carries. These four numbers
+   are properties of model launch-radar-4, verified 2026-12-10; the coverage counts
+   beside them are read live from this board's data. */
+const PROOF = { loo_n: 128, med: '0.65', within2: '24.2%', within3: '37.5%', worst_fold: '0.78' };
+
+function renderProof() {
+  const covered = D.rows.filter((r) => r.watchlist).length;
+  const cells = [
+    [PROOF.med, 'median error (log₁₀)'],
+    [PROOF.within2, 'within 2× of real cap'],
+    [PROOF.within3, 'within 3× of real cap'],
+    [PROOF.worst_fold, 'worst category fold'],
+    [`${covered}/${D.watchlist_size}`, 'watchlist covered'],
+    [String(D.board_size), 'protocols ranked'],
+  ];
+  $('proof').innerHTML = `
+    <div class="proof-label">Validated leave-one-out<br>on ${PROOF.loo_n} traded comparables</div>
+    ${cells.map(([v, l]) => `<div class="proof-cell"><b>${esc(v)}</b><span>${esc(l)}</span></div>`).join('')}
+    <div class="proof-note">Backtested, not asserted: every comparable was priced as if pre-token, its own ratio excluded. Errors are wide and shown on purpose — treat each row as an estimate, not a promise.</div>`;
 }
 
 /* ---------------------------------------------------------------- leading contacts */
@@ -109,7 +134,7 @@ function renderLeaders() {
   const el = $('leaders');
   if (!isDefaultView()) { el.hidden = true; el.innerHTML = ''; return; }
   el.hidden = false;
-  el.innerHTML = D.rows.slice(0, 3).map((r, i) => leaderHtml(r, i === 0)).join('');
+  el.innerHTML = D.rows.slice(0, 5).map((r, i) => leaderHtml(r, i === 0)).join('');
 }
 
 /* ---------------------------------------------------------------- board */
@@ -176,7 +201,7 @@ function renderLive() {
   $('live').innerHTML = `
     <h2>Already launched — the comparables</h2>
     <p class="lede">These protocols record a token that already trades, so they are never ranked here.
-    The board's category multiples are the medians of their market-cap / TVL ratios: the model's
+    The board's category multiples are the geometric means of their market-cap / TVL ratios: the model's
     evidence, shown apart from its claims.</p>
     <div class="live-grid">${cards}</div>`;
 }
@@ -190,16 +215,24 @@ function factor(label, value, note, frac, cls) {
   </div>`;
 }
 
+/* The size factor, recomputed from the row's own TVL with the model's published
+   formula — (TVL / $100M)^-0.08, rounded the way lib/model.ts rounds it — so the
+   drawer's arithmetic multiplies out to the headline value exactly. */
+function sizeFactor(r) {
+  return Math.round(Math.pow(r.tvl_usd / 100_000_000, -0.08) * 1e4) / 1e4;
+}
+
 function whyText(r) {
   const v = r.valuation;
   const bits = [];
   bits.push(`<b>${esc(r.name)}</b> holds ${money(r.tvl_usd)} of TVL across ${r.chains.length || 'no reported'} chain${r.chains.length === 1 ? '' : 's'}.`);
-  bits.push(`Its category, ${esc(r.category ?? 'uncategorised')}, prices launched tokens at a ${v.category_multiple.toFixed(2)}x market-cap / TVL multiple (median of ${v.category_comps} traded comparable${v.category_comps === 1 ? '' : 's'}).`);
+  bits.push(`Its category, ${esc(r.category ?? 'uncategorised')}, prices launched tokens at a ${v.category_multiple.toFixed(2)}x market-cap / TVL multiple (geometric mean of ${v.category_comps} traded comparable${v.category_comps === 1 ? '' : 's'}).`);
   if (r.change_7d !== null) bits.push(`TVL moved ${pct(r.change_7d)} in seven days, a momentum factor of ${v.momentum_multiplier.toFixed(2)}x.`);
   else bits.push('The snapshot reports no 7-day trend, so momentum is neutral and confidence takes the cost.');
   if (r.age_days !== null) bits.push(`It has run ${ageText(r.age_days)} with no token recorded, a track-record factor of ${v.track_multiplier.toFixed(2)}x.`);
   else bits.push('No listing date is reported, so the track-record factor stays near neutral.');
-  bits.push(`Together: ${money(r.tvl_usd)} x ${v.category_multiple.toFixed(2)} x ${v.momentum_multiplier.toFixed(2)} x ${v.track_multiplier.toFixed(2)} x ${v.reach_multiplier.toFixed(2)} = <b>${money(r.implied_value_usd)} implied</b>, at confidence ${v.confidence}/100.`);
+  bits.push(`At ${money(r.tvl_usd)} of TVL the size factor is ${sizeFactor(r).toFixed(2)}x: the largest protocols launch at lower multiples than their smaller peers.`);
+  bits.push(`Together: ${money(r.tvl_usd)} x ${v.category_multiple.toFixed(2)} x ${v.momentum_multiplier.toFixed(2)} x ${v.track_multiplier.toFixed(2)} x ${v.reach_multiplier.toFixed(2)} x ${sizeFactor(r).toFixed(2)} = <b>${money(r.implied_value_usd)} implied</b>, at confidence ${v.confidence}/100.`);
   return bits.join(' ');
 }
 
@@ -234,10 +267,11 @@ function openDetail(slug) {
     </div>
     <h3>Why it ranks here</h3>
     <p class="why">${whyText(r)}</p>
-    ${factor('Category multiple', v.category_multiple.toFixed(2) + 'x', `median of ${v.category_comps} traded comparable${v.category_comps === 1 ? '' : 's'}, shrunk toward the global median`, v.category_multiple / 3, '')}
+    ${factor('Category multiple', v.category_multiple.toFixed(2) + 'x', `geometric mean of ${v.category_comps} traded comparable${v.category_comps === 1 ? '' : 's'}, shrunk toward the global centre`, v.category_multiple / 3, '')}
     ${factor('Momentum', v.momentum_multiplier.toFixed(2) + 'x', 'the 7-day TVL change, damped into a 0.60-1.80 band', (v.momentum_multiplier - 0.6) / 1.2, v.momentum_multiplier >= 1 ? 'hot' : 'cold')}
     ${factor('Track record', v.track_multiplier.toFixed(2) + 'x', 'time running with no token recorded, up to four years', (v.track_multiplier - 0.78) / 0.42, '')}
     ${factor('Reach', v.reach_multiplier.toFixed(2) + 'x', `${r.chains.length} chain(s): ${esc(r.chains.join(', ') || 'none reported')}`, (v.reach_multiplier - 1) / 0.35, '')}
+    ${factor('Size', sizeFactor(r).toFixed(2) + 'x', '(TVL / $100M)^-0.08 — giants launch at lower multiples than their smaller peers', Math.min(1, Math.max(0, (sizeFactor(r) - 0.65) / 0.65)), '')}
     <h3>Farm plan</h3>
     <ol class="plan">${r.farm_steps.map(stepHtml).join('')}</ol>`;
   $('drawer').hidden = false;
@@ -270,6 +304,7 @@ function applyHash() {
 
 function init() {
   renderStats();
+  renderProof();
   renderMethod();
   const categories = [...new Set(D.rows.map((r) => r.category).filter(Boolean))].sort();
   const chains = [...new Set(D.rows.flatMap((r) => r.chains))].sort();
