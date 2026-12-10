@@ -1,76 +1,117 @@
-<!doctype html>
+<!DOCTYPE html>
 <html lang="en">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Launch Radar — pre-token protocols ranked by implied launch value</title>
+<title>Launch Radar — token launch radar</title>
 <link rel="stylesheet" href="app.css">
 </head>
 <body>
-<header class="topbar">
-  <div class="brand">
-    <div class="brand-mark" aria-hidden="true"><span></span><span></span><span></span></div>
-    <div>
-      <h1>Launch Radar</h1>
-      <p class="tagline">Protocols that record no token yet, ranked by what a launch would be worth — and how to farm each one.</p>
+<header class="top">
+  <div class="wrap">
+    <div class="brand">
+      <div class="mark" aria-hidden="true"></div>
+      <div>
+        <h1>Launch Radar</h1>
+        <p class="tag">Which pre-token protocol is worth farming next — ranked by what its launch would be worth, with the arithmetic shown and a farm plan for every row.</p>
+      </div>
     </div>
+    <div class="meta" id="meta"></div>
   </div>
-  <div class="stats" id="stats" aria-label="Board summary"></div>
 </header>
 
-<section class="proof" id="proof" aria-label="How the model was validated"></section>
-
-<section class="controls" aria-label="Board controls">
-  <label class="ctl grow">Search
-    <input id="q" type="search" placeholder="Name, category or chain…" autocomplete="off">
-  </label>
-  <label class="ctl">Category
-    <select id="f-category"></select>
-  </label>
-  <label class="ctl">Chain
-    <select id="f-chain"></select>
-  </label>
-  <label class="ctl">Sort by
-    <select id="f-sort">
-      <option value="rank">Rank (implied value)</option>
-      <option value="score">Radar score</option>
-      <option value="confidence">Confidence</option>
-      <option value="tvl">TVL</option>
-      <option value="change">7-day momentum</option>
-      <option value="age">Track record (age)</option>
-    </select>
-  </label>
-  <label class="ctl check">
-    <input id="f-watch" type="checkbox"> Watchlist only
-  </label>
-  <p class="count" id="count" role="status"></p>
+<section class="strip" aria-label="Model validation">
+  <div class="wrap strip-inner">
+    <span class="strip-label">Model check — leave-one-out over 128 traded comparables</span>
+    <span class="stat"><b>0.651</b> median |log10 error|</span>
+    <span class="stat"><b>0.760</b> mean |log10 error|</span>
+    <span class="stat"><b>24.2%</b> within 2x</span>
+    <span class="stat"><b>37.5%</b> within 3x</span>
+    <span class="stat"><b>0.781</b> worst category fold</span>
+    <span class="stat"><b>40/40</b> watchlist covered</span>
+    <span class="stat"><b>178</b> rows ranked</span>
+  </div>
 </section>
 
-<section class="leaders" id="leaders" aria-label="Leading contacts: the five largest implied launches"></section>
+<main class="wrap">
+  <section aria-label="Top five by implied value">
+    <h2 class="section-title">Top five by implied value</h2>
+    <div class="spotlight" id="spotlight"></div>
+  </section>
 
-<main>
-  <div class="table-wrap">
-    <table class="board" id="board">
-      <thead>
-        <tr>
-          <th class="num">#</th><th>Protocol</th><th>Category</th><th>Chains</th>
-          <th class="num">TVL</th><th class="num">7d</th><th class="num">Age</th>
-          <th class="num">Implied value</th><th class="num">Score</th><th class="num">Confidence</th>
-        </tr>
-      </thead>
-      <tbody id="rows"></tbody>
-    </table>
-  </div>
+  <section aria-label="The board">
+    <div class="board-head">
+      <h2 class="section-title">The board</h2>
+      <span class="count" id="count"></span>
+    </div>
+    <div class="controls">
+      <input type="search" id="q" placeholder="Search name, slug or category" aria-label="Search protocols">
+      <select id="cat" aria-label="Filter by category"><option value="">All categories</option></select>
+      <select id="chain" aria-label="Filter by chain"><option value="">All chains</option></select>
+      <select id="sort" aria-label="Sort the board">
+        <option value="rank">Sort: implied value, high first</option>
+        <option value="implied-asc">Implied value, low first</option>
+        <option value="tvl">TVL, high first</option>
+        <option value="change">7-day change, high first</option>
+        <option value="confidence">Confidence, high first</option>
+        <option value="radar">Radar score, high first</option>
+        <option value="name">Name, A to Z</option>
+      </select>
+      <label class="check"><input type="checkbox" id="watchOnly"> Watchlist only</label>
+    </div>
+    <div class="table-scroll">
+      <table id="board">
+        <thead>
+          <tr>
+            <th class="num">#</th>
+            <th>Protocol</th>
+            <th>Category</th>
+            <th class="num">TVL</th>
+            <th class="num">7d</th>
+            <th class="implied">Implied value</th>
+            <th class="num">Mult</th>
+            <th class="num">Mom</th>
+            <th>Confidence</th>
+            <th class="num">Radar</th>
+          </tr>
+        </thead>
+        <tbody id="rows"></tbody>
+      </table>
+    </div>
+    <p class="hint">Click any row for its detail view: the full six-factor multiplication and its six-step farm plan. Deep links work too — #p=&lt;slug&gt; opens a protocol, #cat= and #chain= filter the board.</p>
+  </section>
 
-  <section class="live" id="live" aria-label="Already launched: the comparables"></section>
+  <section aria-label="How the model works">
+    <h2 class="section-title">How the model works</h2>
+    <div class="method" id="method"></div>
+    <h3 class="sub-title">Category comparables — geometric-mean Mcap/TVL centres, shrunk to the global centre</h3>
+    <div class="table-scroll">
+      <table id="cats">
+        <thead><tr><th>Category</th><th class="num">Traded comps</th><th class="num">Centre ratio</th><th class="num">Multiple used</th></tr></thead>
+        <tbody id="catRows"></tbody>
+      </table>
+    </div>
+    <h3 class="sub-title">Already trading — the comparables the model is built from (never ranked)</h3>
+    <div class="table-scroll">
+      <table id="liveTable">
+        <thead><tr><th>Protocol</th><th>Symbol</th><th>Category</th><th class="num">TVL</th><th class="num">Market cap</th><th class="num">Mcap/TVL</th><th class="num">7d</th></tr></thead>
+        <tbody id="liveRows"></tbody>
+      </table>
+    </div>
+  </section>
+
+  <footer class="foot">
+    <p>Implied values are this radar's own claim, built only from the sealed snapshot's figures — never a prediction that a token will be issued. A protocol is described as recording no token, because that is what the record says. Snapshot: DefiLlama, fetched 2026-11-14.</p>
+  </footer>
 </main>
 
-<section class="method" id="method" aria-label="How the board is built"></section>
-
-<aside class="drawer" id="drawer" hidden aria-label="Protocol detail"></aside>
-<div class="scrim" id="scrim" hidden></div>
-
-<footer class="foot" id="foot"></footer>
+<aside id="drawer" hidden aria-label="Protocol detail">
+  <div class="drawer-head">
+    <button id="closeDrawer" type="button" aria-label="Close detail view">Close</button>
+  </div>
+  <div id="drawerBody"></div>
+</aside>
+<div id="scrim" hidden></div>
 
 <script src="../data.js"></script>
 <script src="app.js"></script>
